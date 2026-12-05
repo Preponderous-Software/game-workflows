@@ -8,6 +8,7 @@ and passes `ARCADE_TOKEN` explicitly. Pin callers to `@v1`.
 | Workflow | For | Jobs |
 | --- | --- | --- |
 | `static-game.yml` | static HTML/JS games (tangle, inkling, tapeworks, casework, coastline, second-helping, forward-two, frozen-star) | test (+ smoke, artifact), Deploy to the arcade |
+| `static-game-release.yml` | static games' release downloads (coastline, second-helping) | Build and release (dry run without a tag) |
 | `tak-game-test.yml` | Python games on tak (Tidewater, Overwinter) | test (Python matrix), docker |
 | `tak-game-arcade.yml` | Python games on tak | deploy |
 | `cpp-game-ci.yml` | C++ Strata games (atman, familiar, kindling, sisyphus) | Rules and tests (Linux / Windows), Game (Linux headless), Game (Windows, MSVC) |
