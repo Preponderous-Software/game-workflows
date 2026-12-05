@@ -208,9 +208,17 @@ jobs:
               gh workflow run "$wf" --ref "$BRANCH" && echo "started $wf"
             done
           fi
-          required=$(gh api "repos/$REPO/branches/$BASE/protection/required_status_checks" -q '(.contexts // []) + [(.checks // [])[].context] | length' 2>/dev/null || echo 0)
+          # The branch's own endpoint, not .../protection: reading the protection
+          # resource needs admin, which GITHUB_TOKEN never has, so that call always
+          # failed and auto-merge was never set. The branch summary carries the
+          # required status checks for anyone who can read the repository.
+          required=$(gh api "repos/$REPO/branches/$BASE" -q '[(.protection.required_status_checks.contexts // [])[], ((.protection.required_status_checks.checks // [])[].context)] | unique | length' 2>/dev/null || echo 0)
           if [ "${required:-0}" -gt 0 ]; then
-            gh pr merge "$url" --auto --squash && echo "auto-merge set ($required required checks)"
+            if gh pr merge "$url" --auto --squash; then
+              echo "auto-merge set ($required required checks)"
+            else
+              echo "::warning::auto-merge could not be set (is 'Allow auto-merge' on?): the PR is left open for review."
+            fi
           else
             echo "No required status checks on $BASE: the PR is left open for review."
           fi
