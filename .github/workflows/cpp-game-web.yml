@@ -111,6 +111,7 @@ jobs:
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           # CMAKE_ARGS is split on spaces on purpose (plain -D options).
+          # shellcheck disable=SC2086
           emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release $CMAKE_ARGS \
             -DFETCHCONTENT_SOURCE_DIR_STRATA="$STRATA_DIR" -Wno-dev
           cmake --build build-web -j "$(nproc)"

@@ -85,7 +85,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -S . -B build -A x64 -D${{ inputs.cmake-prefix }}_WITH_STRATA=OFF -D${{ inputs.cmake-prefix }}_WARNINGS_AS_ERRORS=ON
+        run: |
+          # shellcheck disable=SC2086
+          cmake -S . -B build -A x64 -D${{ inputs.cmake-prefix }}_WITH_STRATA=OFF -D${{ inputs.cmake-prefix }}_WARNINGS_AS_ERRORS=ON
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Tests
@@ -132,7 +134,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -S . -B build -A x64 -D${{ inputs.cmake-prefix }}_WARNINGS_AS_ERRORS=ON
+        run: |
+          # shellcheck disable=SC2086
+          cmake -S . -B build -A x64 -D${{ inputs.cmake-prefix }}_WARNINGS_AS_ERRORS=ON
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: ${{ inputs.windows-tests-name }}
