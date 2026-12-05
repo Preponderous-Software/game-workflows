@@ -1,0 +1,122 @@
+# A static game's release download: for a version tag, builds
+# tools/build-release.sh <version> dist, checks package.json against the tag, adds
+# .sha256 sidecars and attaches dist/* to the GitHub release (created if missing).
+# Without a tag it is a dry run: the zip is kept as a workflow artifact only.
+#
+# The caller keeps its triggers (tag push, workflow_dispatch with a `tag` input,
+# pull_request on its release files), concurrency, and grants contents: write:
+#
+#   jobs:
+#     release:
+#       permissions:
+#         contents: write
+#       uses: Preponderous-Software/game-workflows/.github/workflows/static-game-release.yml@v1
+#       with:
+#         slug: coastline
+#         title: Coastline
+#         tag: ${{ inputs.tag }}
+name: static game release
+
+on:
+  workflow_call:
+    inputs:
+      slug:
+        type: string
+        required: true
+      title:
+        description: The game's display name (release title and notes).
+        type: string
+        required: true
+      tag:
+        description: The workflow_dispatch tag input (X.Y.Z), or empty.
+        type: string
+        default: ""
+      node-version:
+        type: string
+        default: "22"
+
+jobs:
+  release:
+    name: Build and release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      SLUG: ${{ inputs.slug }}
+      TITLE: ${{ inputs.title }}
+    steps:
+      - name: Resolve the tag
+        id: tag
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag=""
+          if [ "$EVENT" = "push" ] && [ "$REF_TYPE" = "tag" ]; then tag="$REF_NAME"; fi
+          if [ "$EVENT" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then tag="$INPUT_TAG"; fi
+          if [ -n "$tag" ]; then
+            if ! printf '%s' "$tag" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::Tag '$tag' is not X.Y.Z"; exit 1
+            fi
+            { echo "tag=$tag"; echo "ref=refs/tags/$tag"; echo "publish=true"; } >> "$GITHUB_OUTPUT"
+            echo "Releasing tag $tag"
+          else
+            { echo "tag="; echo "ref=$GITHUB_SHA"; echo "publish=false"; } >> "$GITHUB_OUTPUT"
+            echo "Dry run at $GITHUB_SHA"
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Check the version files
+        id: version
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          echo "package.json: $version"
+          if [ -n "$TAG" ] && [ "$version" != "$TAG" ]; then
+            echo "::error::package.json version $version does not match tag $TAG"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build the download
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          rm -rf dist
+          tools/build-release.sh "$VERSION" dist
+          cd dist
+          for f in *.zip; do sha256sum "$f" > "$f.sha256"; done
+          sha256sum -c ./*.sha256
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.SLUG }}-${{ steps.version.outputs.version }}-release
+          path: dist/
+          if-no-files-found: error
+
+      - name: Create the release if missing and upload the assets
+        if: steps.tag.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "$TITLE $VERSION" \
+              --notes "$TITLE $VERSION. Play it in the browser: download $SLUG-$VERSION-web.zip, unzip it and serve the folder (see the README). Each download has a .sha256 checksum."
+          fi
+          gh release upload "$TAG" dist/* --clobber
