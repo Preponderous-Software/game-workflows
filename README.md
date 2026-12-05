@@ -23,9 +23,14 @@ early in the main job, so a repo can add a check without forking the workflow.
 `strata-bump.yml` finds the latest Strata release, runs `web/strata-kit/update.sh <tag>` where the
 web kit is vendored, moves the `<PREFIX>_STRATA_REF` CMake default and any ref files, and opens a
 pull request. A PR opened with `GITHUB_TOKEN` does not trigger `pull_request` workflows, so the
-workflows named in `ci-workflows` are started on the bump branch with workflow_dispatch (never one
-that mentions `ARCADE_TOKEN`: a dispatched run deploys). With a `BUMP_TOKEN` secret every PR
-workflow runs normally. Auto-merge is set only where the base branch requires status checks.
+workflows named in `ci-workflows` are started on the bump branch with workflow_dispatch. Their
+check runs land on the PR's head commit with the same `<caller job> / <job>` names as a
+`pull_request` run, so required checks are met without a personal access token. A workflow that
+mentions `ARCADE_TOKEN` is started with `-f deploy=false`, so it needs a boolean
+`workflow_dispatch` input `deploy` that its deploy condition honours (see below); without one,
+GitHub refuses the dispatch and it is not started. The caller's bump job needs `actions: write`.
+A `BUMP_TOKEN` secret is an optional override: with it, PR workflows run normally and nothing is
+dispatched. Auto-merge is set only where the base branch requires status checks.
 
 ## Check names
 
@@ -40,6 +45,22 @@ Callers compute the deploy flag and pass it in, so the conditions stay visible i
 deploy: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && vars.ARCADE_ENABLED == 'true') }}
 secrets:
   ARCADE_TOKEN: ${{ secrets.ARCADE_TOKEN }}
+```
+
+A workflow the Strata bump starts (listed in its `ci-workflows`) declares a `deploy` input and
+honours it, so a dispatch from the bump builds and tests without deploying, while a manual
+dispatch still deploys by default:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy to the arcade (the Strata bump starts this with false)
+        type: boolean
+        default: true
+# ...
+deploy: ${{ (github.event_name == 'workflow_dispatch' && inputs.deploy) || (github.event_name == 'push' && vars.ARCADE_ENABLED == 'true') }}
 ```
 
 ## Example
