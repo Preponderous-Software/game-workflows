@@ -1,0 +1,164 @@
+# Opens a pull request that moves a game's Strata pin to the latest Strata release,
+# with no one at the keyboard. The caller runs it on a weekly schedule (and by hand):
+#
+#   on:
+#     schedule:
+#       - cron: "17 9 * * 1"   # Mondays 09:17 UTC (02:17 MST), well before the working day
+#     workflow_dispatch:
+#   permissions:
+#     contents: write
+#     pull-requests: write
+#     actions: write
+#   jobs:
+#     bump:
+#       uses: Preponderous-Software/game-workflows/.github/workflows/strata-bump.yml@v1
+#       with:
+#         cmake-prefix: ATMAN
+#         ci-workflows: ci.yml browser.yml
+#
+# What it updates, when present:
+#   - set(<PREFIX>_STRATA_REF "<sha>" ...) in CMakeLists.txt (cmake-prefix input)
+#   - every file in ref-files (a bare commit SHA, e.g. strata.ref)
+#   - the vendored Strata web files, by running web-update <tag> (web/strata-kit/update.sh)
+#
+# The PR's checks: a pull request opened with GITHUB_TOKEN does not trigger
+# pull_request workflows, so unless a BUMP_TOKEN secret (a fine-grained token with
+# contents and pull-requests write) is passed, the workflows in ci-workflows are
+# started with workflow_dispatch on the bump branch; their results show on the PR's
+# head commit. Those workflows need a workflow_dispatch trigger, and a workflow that
+# mentions ARCADE_TOKEN is never started this way (a dispatched run would deploy).
+#
+# Merging: the PR is set to auto-merge (squash) only when the base branch has branch
+# protection with required status checks, so a failing build, fingerprint, golden
+# image or save fixture keeps it open. Otherwise the PR is opened and left for review.
+name: Strata bump
+
+on:
+  workflow_call:
+    inputs:
+      cmake-prefix:
+        description: The game's CMake prefix (<PREFIX>_STRATA_REF in CMakeLists.txt); empty if the pin is not there.
+        type: string
+        default: ""
+      ref-files:
+        description: Files holding the pinned Strata commit SHA (space separated), e.g. strata.ref.
+        type: string
+        default: ""
+      web-update:
+        description: Script run with the new tag to re-vendor the Strata web files (skipped if the file is absent).
+        type: string
+        default: web/strata-kit/update.sh
+      ci-workflows:
+        description: Workflow files started on the bump branch when no BUMP_TOKEN is given (space separated).
+        type: string
+        default: ""
+      strata-repo:
+        type: string
+        default: Preponderous-Software/strata
+    secrets:
+      BUMP_TOKEN:
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  bump:
+    name: Bump Strata to its latest release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.BUMP_TOKEN || github.token }}
+      STRATA_REPO: ${{ inputs.strata-repo }}
+      PREFIX: ${{ inputs.cmake-prefix }}
+      REF_FILES: ${{ inputs.ref-files }}
+      WEB_UPDATE: ${{ inputs.web-update }}
+      CI_WORKFLOWS: ${{ inputs.ci-workflows }}
+      HAS_BUMP_TOKEN: ${{ secrets.BUMP_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.BUMP_TOKEN || github.token }}
+          fetch-depth: 0
+
+      - name: Find the latest Strata release and the current pin
+        id: find
+        run: |
+          tag=$(gh release view -R "$STRATA_REPO" --json tagName -q .tagName)
+          sha=$(git ls-remote "https://github.com/$STRATA_REPO.git" "refs/tags/$tag^{}" | cut -f1)
+          [ -n "$sha" ] || sha=$(git ls-remote "https://github.com/$STRATA_REPO.git" "refs/tags/$tag" | cut -f1)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "no commit for $tag"; exit 1; }
+          current=""
+          if [ -n "$PREFIX" ]; then
+            current=$(sed -n "s/.*set(${PREFIX}_STRATA_REF \"\([0-9a-f]*\)\".*/\1/p" CMakeLists.txt | head -1)
+          fi
+          for f in $REF_FILES; do [ -z "$current" ] && current=$(tr -d '[:space:]' < "$f"); done
+          [ -n "$current" ] || { echo "no current Strata pin found"; exit 1; }
+          echo "Latest Strata: $tag ($sha); pinned: $current"
+          {
+            echo "tag=$tag"; echo "sha=$sha"; echo "current=$current"
+            echo "branch=strata-bump/$tag"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$current" = "$sha" ]; then
+            echo "Already on $tag."; echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code origin "refs/heads/strata-bump/$tag" > /dev/null; then
+            echo "A bump branch for $tag already exists."; echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Move the pins
+        if: steps.find.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.find.outputs.tag }}
+          SHA: ${{ steps.find.outputs.sha }}
+        run: |
+          if [ -n "$PREFIX" ]; then
+            sed -i "s/\(set(${PREFIX}_STRATA_REF \"\)[0-9a-f]*\"/\1${SHA}\"/" CMakeLists.txt
+            grep -q "set(${PREFIX}_STRATA_REF \"${SHA}\"" CMakeLists.txt
+          fi
+          for f in $REF_FILES; do echo "$SHA" > "$f"; done
+          if [ -n "$WEB_UPDATE" ] && [ -f "$WEB_UPDATE" ]; then bash "$WEB_UPDATE" "$TAG"; fi
+          git status --short
+          if git diff --quiet; then echo "nothing changed"; exit 1; fi
+
+      - name: Open the pull request
+        if: steps.find.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.find.outputs.tag }}
+          SHA: ${{ steps.find.outputs.sha }}
+          CURRENT: ${{ steps.find.outputs.current }}
+          BRANCH: ${{ steps.find.outputs.branch }}
+          BASE: ${{ github.event.repository.default_branch }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git commit -qam "Bump Strata to $TAG" -m "The Strata pin is moved from ${CURRENT} to ${SHA} ($TAG) by the scheduled Strata bump workflow."
+          git push -q origin "$BRANCH"
+          cat > "$RUNNER_TEMP/body.md" <<EOF
+          The Strata pin is moved to the latest Strata release, [$TAG](https://github.com/$STRATA_REPO/releases/tag/$TAG):
+          \`${CURRENT}\` -> \`${SHA}\` ([changes](https://github.com/$STRATA_REPO/compare/${CURRENT}...${SHA})).
+
+          This pull request was opened by the scheduled Strata bump workflow
+          ([game-workflows strata-bump.yml](https://github.com/Preponderous-Software/game-workflows/blob/v1/.github/workflows/strata-bump.yml)).
+          A failing build, pinned fingerprint, golden image or save fixture keeps it open for review.
+          EOF
+          sed -i 's/^          //' "$RUNNER_TEMP/body.md"
+          url=$(gh pr create --base "$BASE" --head "$BRANCH" --title "Bump Strata to $TAG" --body-file "$RUNNER_TEMP/body.md")
+          echo "Opened $url"
+          if [ "$HAS_BUMP_TOKEN" != "true" ]; then
+            for wf in $CI_WORKFLOWS; do
+              # A dispatched run counts as workflow_dispatch, which deploys in the games' deploy
+              # conditions: never start a workflow that can deploy.
+              if grep -q 'ARCADE_TOKEN' ".github/workflows/$wf"; then echo "not starting $wf (it can deploy)"; continue; fi
+              gh workflow run "$wf" --ref "$BRANCH" && echo "started $wf"
+            done
+          fi
+          required=$(gh api "repos/$REPO/branches/$BASE/protection/required_status_checks" -q '(.contexts // []) + [(.checks // [])[].context] | length' 2>/dev/null || echo 0)
+          if [ "${required:-0}" -gt 0 ]; then
+            gh pr merge "$url" --auto --squash && echo "auto-merge set ($required required checks)"
+          else
+            echo "No required status checks on $BASE: the PR is left open for review."
+          fi
