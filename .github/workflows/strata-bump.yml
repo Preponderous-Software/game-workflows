@@ -27,8 +27,20 @@
 # pull_request workflows, so unless a BUMP_TOKEN secret (a fine-grained token with
 # contents and pull-requests write) is passed, the workflows in ci-workflows are
 # started with workflow_dispatch on the bump branch; their results show on the PR's
-# head commit. Those workflows need a workflow_dispatch trigger, and a workflow that
-# mentions ARCADE_TOKEN is never started this way (a dispatched run would deploy).
+# head commit, so required checks (branch protection) are met by the same check names
+# (`<caller job> / <job>`) as a pull_request run. Those workflows need a workflow_dispatch
+# trigger. A workflow that mentions ARCADE_TOKEN is started only with `-f deploy=false`,
+# so it must declare a boolean workflow_dispatch input `deploy` and deploy on a dispatch
+# only when it is true:
+#
+#   on:
+#     workflow_dispatch:
+#       inputs:
+#         deploy: { type: boolean, default: true, description: Deploy to the arcade }
+#   ...
+#       deploy: ${{ (github.event_name == 'workflow_dispatch' && inputs.deploy) || (github.event_name == 'push' && vars.ARCADE_ENABLED == 'true') }}
+#
+# Without that input GitHub refuses the dispatch and the workflow is not started.
 #
 # Merging: the PR is set to auto-merge (squash) only when the base branch has branch
 # protection with required status checks, so a failing build, fingerprint, golden
@@ -182,9 +194,17 @@ jobs:
           echo "Opened $url"
           if [ "$HAS_BUMP_TOKEN" != "true" ]; then
             for wf in $CI_WORKFLOWS; do
-              # A dispatched run counts as workflow_dispatch, which deploys in the games' deploy
-              # conditions: never start a workflow that can deploy.
-              if grep -q 'ARCADE_TOKEN' ".github/workflows/$wf"; then echo "not starting $wf (it can deploy)"; continue; fi
+              if grep -q 'ARCADE_TOKEN' ".github/workflows/$wf"; then
+                # A workflow that can deploy is started only with deploy=false. GitHub refuses
+                # the dispatch when the workflow declares no such input, so a workflow that
+                # would deploy on any dispatch is never started.
+                if gh workflow run "$wf" --ref "$BRANCH" -f deploy=false; then
+                  echo "started $wf (deploy=false)"
+                else
+                  echo "::warning::not starting $wf: it can deploy and has no workflow_dispatch input 'deploy'"
+                fi
+                continue
+              fi
               gh workflow run "$wf" --ref "$BRANCH" && echo "started $wf"
             done
           fi
