@@ -1,0 +1,54 @@
+# Deploys a Python game on tak (Tidewater, Overwinter) to the arcade: the tests,
+# web/build_zip.py, then arcade-deploy with version.txt plus the commit
+# (<version>+g<sha7>), so every push is a new, immutable arcade version.
+#
+#   jobs:
+#     deploy:
+#       uses: Preponderous-Software/game-workflows/.github/workflows/tak-game-arcade.yml@v1
+#       with:
+#         slug: tidewater
+#         deploy: ${{ github.event_name == 'workflow_dispatch' || vars.ARCADE_ENABLED == 'true' }}
+#       secrets:
+#         ARCADE_TOKEN: ${{ secrets.ARCADE_TOKEN }}
+name: tak game arcade deploy
+
+on:
+  workflow_call:
+    inputs:
+      slug:
+        type: string
+        required: true
+      deploy:
+        description: Deploy this run (the job is skipped otherwise).
+        type: boolean
+        default: false
+      python-version:
+        type: string
+        default: "3.12"
+    secrets:
+      ARCADE_TOKEN:
+        required: false
+
+jobs:
+  deploy:
+    if: inputs.deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Install the game's dependencies (tak, jsonschema)
+        run: pip install -r requirements.txt pytest
+      - name: Tests
+        run: python -m pytest -q
+      - name: Build the browser bundle
+        run: python3 web/build_zip.py
+      - name: Version this build (version.txt + commit)
+        run: echo "$(tr -d '[:space:]' < version.txt)+g${GITHUB_SHA::7}" > "$RUNNER_TEMP/arcade-version.txt"
+      - name: Deploy to arcade
+        uses: Stephenson-Software/arcade-deploy@v1
+        with:
+          slug: ${{ inputs.slug }}
+          token: ${{ secrets.ARCADE_TOKEN }}
+          version-file: ${{ runner.temp }}/arcade-version.txt

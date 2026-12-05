@@ -1,0 +1,139 @@
+# A C++ Strata game's desktop CI: the simulation and tests without the engine on
+# Linux (and optionally on Windows), the game on Strata under llvmpipe with a
+# headless script (tour, autopilot, pinned fingerprints) and its frames uploaded,
+# and the full Windows (MSVC) build and tests.
+#
+#   jobs:
+#     ci:
+#       uses: Preponderous-Software/game-workflows/.github/workflows/cpp-game-ci.yml@v1
+#       with:
+#         game: atman
+#         cmake-prefix: ATMAN
+#         headless: |
+#           mkdir -p tour
+#           ./build/atman --headless --tour --frames tour
+#         artifact-name: tour-linux
+#         artifact-path: tour/
+name: C++ game CI
+
+on:
+  workflow_call:
+    inputs:
+      game:
+        description: The CMake game target and binary name (build/<game>).
+        type: string
+        required: true
+      cmake-prefix:
+        description: The game's CMake option prefix (<PREFIX>_WITH_STRATA, _WARNINGS_AS_ERRORS, _BUILD_TESTS).
+        type: string
+        required: true
+      extra-check:
+        description: Optional script run in the Linux simulation job before the build.
+        type: string
+        default: ""
+      sim-windows:
+        description: Also build and test the simulation (no engine) on Windows.
+        type: boolean
+        default: false
+      game-linux-name:
+        type: string
+        default: Game (Linux, headless tour)
+      headless:
+        description: Script run after the Linux game build (build/<game> exists).
+        type: string
+        required: true
+      python:
+        description: Optional Python version set up after the headless script.
+        type: string
+        default: ""
+      post-headless:
+        description: Optional script run after the Python setup.
+        type: string
+        default: ""
+      artifact-name:
+        type: string
+        required: true
+      artifact-path:
+        type: string
+        required: true
+      windows-tests-name:
+        type: string
+        default: Tests
+
+jobs:
+  sim:
+    name: Rules and tests (Linux)
+    runs-on: ubuntu-24.04
+    env:
+      P: ${{ inputs.cmake-prefix }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extra check
+        if: inputs.extra-check != ''
+        run: ${{ inputs.extra-check }}
+      - name: Build the simulation and tests (no engine)
+        run: |
+          cmake -S . -B build -D${P}_WITH_STRATA=OFF -D${P}_WARNINGS_AS_ERRORS=ON
+          cmake --build build -j4
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure
+
+  sim-windows:
+    name: Rules and tests (Windows, MSVC)
+    if: inputs.sim-windows
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64 -D${{ inputs.cmake-prefix }}_WITH_STRATA=OFF -D${{ inputs.cmake-prefix }}_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  game-linux:
+    name: ${{ inputs.game-linux-name }}
+    runs-on: ubuntu-24.04
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      GALLIUM_DRIVER: llvmpipe
+      __EGL_VENDOR_LIBRARY_FILENAMES: /usr/share/glvnd/egl_vendor.d/50_mesa.json
+      P: ${{ inputs.cmake-prefix }}
+      GAME: ${{ inputs.game }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDL3 build dependencies and Mesa
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev \
+            libegl-dev libgl-dev libegl1 libegl-mesa0 libgl1-mesa-dri
+      - name: Build the game on Strata
+        run: |
+          cmake -S . -B build -D${P}_WARNINGS_AS_ERRORS=ON -D${P}_BUILD_TESTS=OFF
+          cmake --build build -j4 --target "$GAME"
+      - name: Headless run
+        run: ${{ inputs.headless }}
+      - uses: actions/setup-python@v5
+        if: inputs.python != ''
+        with:
+          python-version: ${{ inputs.python }}
+      - name: After the headless run
+        if: inputs.post-headless != ''
+        run: ${{ inputs.post-headless }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.artifact-path }}
+
+  game-windows:
+    name: Game (Windows, MSVC)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64 -D${{ inputs.cmake-prefix }}_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: ${{ inputs.windows-tests-name }}
+        run: ctest --test-dir build -C Release --output-on-failure

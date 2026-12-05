@@ -1,0 +1,198 @@
+# A static (HTML/JS) game: tests, an optional headless-Chromium smoke test, and the
+# deploy to the arcade (Stephenson-Software/arcade-deploy@v1).
+#
+# The caller keeps its own triggers, concurrency and permissions, and decides whether
+# this run deploys:
+#
+#   jobs:
+#     ci:
+#       uses: Preponderous-Software/game-workflows/.github/workflows/static-game.yml@v1
+#       with:
+#         slug: my-game
+#         test: npm test
+#         deploy: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && vars.ARCADE_ENABLED == 'true') }}
+#       secrets:
+#         ARCADE_TOKEN: ${{ secrets.ARCADE_TOKEN }}
+#
+# Scripts given as inputs run as ordinary `run:` steps (bash -eo pipefail) in the
+# caller's checkout.
+name: static game
+
+on:
+  workflow_call:
+    inputs:
+      slug:
+        description: The game's arcade slug.
+        type: string
+        required: true
+      node-version:
+        type: string
+        default: "22"
+      npm-cache:
+        description: Cache npm downloads (setup-node cache npm; needs a package-lock.json).
+        type: boolean
+        default: false
+      test-name:
+        description: Name of the test job.
+        type: string
+        default: test
+      timeout-minutes:
+        description: Timeout of the test job.
+        type: number
+        default: 360
+      test:
+        description: Script that runs the tests (and anything else the test job needs before the smoke test).
+        type: string
+        required: true
+      extra-check:
+        description: Optional script run after the tests, e.g. a drift check such as tools/check-strata-web.sh.
+        type: string
+        default: ""
+      playwright:
+        description: Playwright version to install (npm i --no-save) with Chromium before the smoke test; empty for none.
+        type: string
+        default: ""
+      smoke:
+        description: Optional smoke-test script (run after Playwright is installed).
+        type: string
+        default: ""
+      artifact-name:
+        description: Name of the artifact uploaded (always) after the smoke test; empty for none.
+        type: string
+        default: ""
+      artifact-path:
+        type: string
+        default: smoke-out/
+      deploy:
+        description: Deploy this run to the arcade.
+        type: boolean
+        default: false
+      deploy-job:
+        description: Deploy from a separate "Deploy to the arcade" job (true) or as the last step of the test job (false).
+        type: boolean
+        default: true
+      deploy-node:
+        description: Set up Node (node-version, npm-cache) in the deploy job before deploy-prepare.
+        type: boolean
+        default: false
+      deploy-prepare:
+        description: Optional script that prepares the site in the deploy job. It may write SITE=<dir> to $GITHUB_ENV.
+        type: string
+        default: ""
+      site-dir:
+        description: Directory uploaded as the site, unless deploy-prepare set SITE.
+        type: string
+        default: web
+      version:
+        description: Base of the deployed version (<base>+g<sha7>); empty reads package.json's version.
+        type: string
+        default: ""
+      version-file:
+        description: Use this version file as is instead of writing <base>+g<sha7>.
+        type: string
+        default: ""
+      skip-existing:
+        description: Passed to arcade-deploy (treat an already deployed version as success).
+        type: string
+        default: "false"
+    secrets:
+      ARCADE_TOKEN:
+        required: false
+
+jobs:
+  test:
+    name: ${{ inputs.test-name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: ${{ inputs.npm-cache && 'npm' || '' }}
+
+      - name: Tests
+        run: ${{ inputs.test }}
+
+      - name: Extra check
+        if: inputs.extra-check != ''
+        run: ${{ inputs.extra-check }}
+
+      - name: Install Playwright and Chromium
+        if: inputs.playwright != ''
+        env:
+          PLAYWRIGHT_VERSION: ${{ inputs.playwright }}
+        run: |
+          npm i --no-save "playwright@$PLAYWRIGHT_VERSION"
+          npx playwright install --with-deps chromium
+
+      - name: Smoke test
+        if: inputs.smoke != ''
+        run: ${{ inputs.smoke }}
+
+      - name: Upload the smoke output
+        if: always() && inputs.artifact-name != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.artifact-path }}
+          if-no-files-found: ignore
+
+      - name: Prepare the site
+        if: inputs.deploy && !inputs.deploy-job && inputs.deploy-prepare != ''
+        run: ${{ inputs.deploy-prepare }}
+
+      - name: Write the deploy version
+        if: inputs.deploy && !inputs.deploy-job && inputs.version-file == ''
+        env:
+          VERSION_BASE: ${{ inputs.version }}
+        run: |
+          base="${VERSION_BASE:-$(node -p "require('./package.json').version")}"
+          echo "${base}+g${GITHUB_SHA::7}" > "$RUNNER_TEMP/arcade-version.txt"
+          cat "$RUNNER_TEMP/arcade-version.txt"
+
+      - name: Deploy to arcade
+        if: inputs.deploy && !inputs.deploy-job
+        uses: Stephenson-Software/arcade-deploy@v1
+        with:
+          slug: ${{ inputs.slug }}
+          token: ${{ secrets.ARCADE_TOKEN }}
+          site-dir: ${{ env.SITE || inputs.site-dir }}
+          version-file: ${{ inputs.version-file || format('{0}/arcade-version.txt', runner.temp) }}
+          skip-existing: ${{ inputs.skip-existing }}
+
+  deploy:
+    name: Deploy to the arcade
+    needs: test
+    if: inputs.deploy && inputs.deploy-job
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        if: inputs.deploy-node
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: ${{ inputs.npm-cache && 'npm' || '' }}
+
+      - name: Prepare the site
+        if: inputs.deploy-prepare != ''
+        run: ${{ inputs.deploy-prepare }}
+
+      - name: Write the deploy version
+        if: inputs.version-file == ''
+        env:
+          VERSION_BASE: ${{ inputs.version }}
+        run: |
+          base="${VERSION_BASE:-$(node -p "require('./package.json').version")}"
+          echo "${base}+g${GITHUB_SHA::7}" > "$RUNNER_TEMP/arcade-version.txt"
+          cat "$RUNNER_TEMP/arcade-version.txt"
+
+      - uses: Stephenson-Software/arcade-deploy@v1
+        with:
+          slug: ${{ inputs.slug }}
+          token: ${{ secrets.ARCADE_TOKEN }}
+          site-dir: ${{ env.SITE || inputs.site-dir }}
+          version-file: ${{ inputs.version-file || format('{0}/arcade-version.txt', runner.temp) }}
+          skip-existing: ${{ inputs.skip-existing }}

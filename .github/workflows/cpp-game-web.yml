@@ -1,0 +1,182 @@
+# A C++ Strata game's browser build: Emscripten against the pinned Strata, the test
+# suite as wasm under Node, a headless-Chromium smoke test (desktop, then an
+# iPhone 13 profile) with web/smoke/smoke.cjs, and the deploy of the site to the
+# arcade (Stephenson-Software/arcade-deploy@v1).
+#
+#   jobs:
+#     browser:
+#       uses: Preponderous-Software/game-workflows/.github/workflows/cpp-game-web.yml@v1
+#       with:
+#         game: atman
+#         cmake-prefix: ATMAN
+#         cmake-args: -DATMAN_WITH_STRATA=OFF -DATMAN_WEB=ON -DATMAN_WARNINGS_AS_ERRORS=ON
+#         deploy: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && vars.ARCADE_ENABLED == 'true') }}
+#       secrets:
+#         ARCADE_TOKEN: ${{ secrets.ARCADE_TOKEN }}
+name: C++ game web build
+
+on:
+  workflow_call:
+    inputs:
+      game:
+        description: Lower-case game name; build-web/<game>.{html,js,wasm}, project(<game> VERSION ...) and the default slug.
+        type: string
+        required: true
+      cmake-prefix:
+        description: The game's CMake option prefix; the Strata pin is read from <PREFIX>_STRATA_REF in CMakeLists.txt.
+        type: string
+        required: true
+      strata-ref-file:
+        description: Read the Strata pin from this file (e.g. strata.ref) instead of CMakeLists.txt.
+        type: string
+        default: ""
+      cmake-args:
+        description: The game's own emcmake options (build type, Strata source dir and -Wno-dev are added).
+        type: string
+        required: true
+      emsdk-version:
+        type: string
+        default: "6.0.11"
+      extra-check:
+        description: Optional script run after the pinned Strata is checked out ($STRATA_DIR), before the build.
+        type: string
+        default: ""
+      wasm-tests-extra:
+        description: Optional script run after the wasm ctest, in the emsdk environment.
+        type: string
+        default: ""
+      site-files:
+        description: Extra files from build-web/ copied into the site (space separated).
+        type: string
+        default: ""
+      site-check:
+        description: Optional script run on the assembled site (web-site/).
+        type: string
+        default: ""
+      smoke-extra:
+        description: Optional script run after the desktop and phone smoke tests (the site is served on 127.0.0.1:8080).
+        type: string
+        default: ""
+      slug:
+        description: Arcade slug (default the game input).
+        type: string
+        default: ""
+      deploy:
+        type: boolean
+        default: false
+    secrets:
+      ARCADE_TOKEN:
+        required: false
+
+jobs:
+  browser:
+    name: Web build and smoke test (headless Chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GAME: ${{ inputs.game }}
+      P: ${{ inputs.cmake-prefix }}
+      EMSDK_VERSION: ${{ inputs.emsdk-version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out the pinned Strata
+        env:
+          REF_FILE: ${{ inputs.strata-ref-file }}
+        run: |
+          if [ -n "$REF_FILE" ]; then
+            ref="$(tr -d '[:space:]' < "$REF_FILE")"
+          else
+            ref="$(sed -n "s/.*${P}_STRATA_REF \"\([0-9a-f]*\)\".*/\1/p" CMakeLists.txt)"
+            test -n "$ref"
+          fi
+          git init -q "$RUNNER_TEMP/strata"
+          git -C "$RUNNER_TEMP/strata" fetch -q --depth 1 https://github.com/Preponderous-Software/strata.git "$ref"
+          git -C "$RUNNER_TEMP/strata" checkout -q FETCH_HEAD
+          echo "STRATA_DIR=$RUNNER_TEMP/strata" >> "$GITHUB_ENV"
+
+      - name: Extra check
+        if: inputs.extra-check != ''
+        run: ${{ inputs.extra-check }}
+
+      - name: Set up emsdk ${{ inputs.emsdk-version }} (Strata's pin)
+        run: |
+          git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+
+      - name: Configure and build
+        env:
+          CMAKE_ARGS: ${{ inputs.cmake-args }}
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          # CMAKE_ARGS is split on spaces on purpose (plain -D options).
+          emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release $CMAKE_ARGS \
+            -DFETCHCONTENT_SOURCE_DIR_STRATA="$STRATA_DIR" -Wno-dev
+          cmake --build build-web -j "$(nproc)"
+
+      - name: Tests as wasm (Node)
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          ctest --test-dir build-web --output-on-failure
+          ${{ inputs.wasm-tests-extra }}
+
+      - name: Assemble the site
+        env:
+          SITE_FILES: ${{ inputs.site-files }}
+        run: |
+          mkdir -p web-site
+          cp "build-web/$GAME.html" web-site/index.html
+          cp "build-web/$GAME.js" "build-web/$GAME.wasm" web-site/
+          for f in $SITE_FILES; do cp "build-web/$f" web-site/; done
+          grep -q 'danielstephenson.dev/play' web-site/index.html
+          ls -l web-site
+          echo "site: $(du -sh web-site | cut -f1)"
+
+      - name: Site check
+        if: inputs.site-check != ''
+        run: ${{ inputs.site-check }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Playwright and Chromium
+        working-directory: web/smoke
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Smoke test (desktop, then iPhone 13 profile)
+        run: |
+          python3 -m http.server 8080 --bind 127.0.0.1 --directory web-site > http.log 2>&1 &
+          sleep 1
+          node web/smoke/smoke.cjs http://127.0.0.1:8080/ smoke-out/desktop
+          node web/smoke/smoke.cjs http://127.0.0.1:8080/ smoke-out/phone --phone
+
+      - name: More smoke tests
+        if: inputs.smoke-extra != ''
+        run: ${{ inputs.smoke-extra }}
+
+      - name: Upload smoke screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-smoke
+          path: smoke-out/
+          if-no-files-found: ignore
+
+      - name: Write the deploy version
+        run: |
+          version=$(sed -n "s/^project($GAME VERSION \([0-9.]*\).*/\1/p" CMakeLists.txt)
+          echo "${version}+g${GITHUB_SHA::7}" > "$RUNNER_TEMP/arcade-version.txt"
+          cat "$RUNNER_TEMP/arcade-version.txt"
+
+      - name: Deploy to arcade
+        if: inputs.deploy
+        uses: Stephenson-Software/arcade-deploy@v1
+        with:
+          slug: ${{ inputs.slug || inputs.game }}
+          token: ${{ secrets.ARCADE_TOKEN }}
+          site-dir: web-site
+          version-file: ${{ runner.temp }}/arcade-version.txt

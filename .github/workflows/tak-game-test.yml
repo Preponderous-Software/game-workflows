@@ -1,0 +1,96 @@
+# A Python game on tak (Tidewater, Overwinter): pytest with coverage on a Python
+# matrix plus the browser bundle (web/build_zip.py), and the Docker image check.
+#
+#   jobs:
+#     tests:
+#       uses: Preponderous-Software/game-workflows/.github/workflows/tak-game-test.yml@v1
+#       with:
+#         image: tidewater
+#         bundle-check: python3 -c "import zipfile; ..."
+name: tak game tests
+
+on:
+  workflow_call:
+    inputs:
+      python-versions:
+        description: JSON list of Python versions for the test matrix.
+        type: string
+        default: '["3.8", "3.12"]'
+      fail-fast:
+        type: boolean
+        default: true
+      bundle-check:
+        description: Optional script run after web/build_zip.py (e.g. asserting the zip's contents).
+        type: string
+        default: ""
+      extra-check:
+        description: Optional script run after the bundle check.
+        type: string
+        default: ""
+      image:
+        description: Docker image (and container) name; usually the game's name.
+        type: string
+        required: true
+      docker-extra-check:
+        description: Optional script run after the image's page check (the image is tagged with the image input).
+        type: string
+        default: ""
+
+jobs:
+  test:
+    # Pinned: ubuntu-latest is 26.04, which setup-python has no 3.8 build for.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: ${{ inputs.fail-fast }}
+      matrix:
+        python-version: ${{ fromJSON(inputs.python-versions) }}
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install pytest pytest-cov -r requirements.txt
+
+    - name: Run tests with coverage
+      run: |
+        python -m pytest --verbose -vv --cov=src --cov-report=term-missing --cov-report=xml:cov.xml
+
+    - name: The browser bundle builds
+      run: python3 web/build_zip.py
+
+    - name: The browser bundle's contents
+      if: inputs.bundle-check != ''
+      run: ${{ inputs.bundle-check }}
+
+    - name: Extra check
+      if: inputs.extra-check != ''
+      run: ${{ inputs.extra-check }}
+
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ${{ inputs.image }}
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    - name: Build the image
+      run: docker build -t "$IMAGE" .
+    - name: The image serves the page with isolation headers
+      run: |
+        docker run -d --rm -p 8080:8080 --name "$IMAGE" "$IMAGE"
+        sleep 3
+        curl -fsSI http://127.0.0.1:8080/ | tee headers.txt
+        grep -qi 'Cross-Origin-Embedder-Policy: require-corp' headers.txt
+        curl -fsS http://127.0.0.1:8080/tak/client.js | grep -q TakClient
+        curl -fsSI http://127.0.0.1:8080/web/game.zip | grep -q '200'
+        docker stop "$IMAGE"
+    - name: Extra image check
+      if: inputs.docker-extra-check != ''
+      run: ${{ inputs.docker-extra-check }}
