@@ -17,7 +17,8 @@
 #         ci-workflows: ci.yml browser.yml
 #
 # What it updates, when present:
-#   - set(<PREFIX>_STRATA_REF "<sha>" ...) in CMakeLists.txt (cmake-prefix input)
+#   - set(<PREFIX>_STRATA_REF "<sha>" ...) in CMakeLists.txt (cmake-prefix input), and any other
+#     set(<PREFIX>_*_REF "<sha>") Strata pin there (e.g. _BLOBSAVE_REF), only ever forward
 #   - every file in ref-files (a bare commit SHA, e.g. strata.ref)
 #   - the vendored Strata web files and every pin the web kit knows, by running
 #     web-update <tag> first (web/strata-kit/update.sh)
@@ -104,6 +105,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           if [ "$current" = "$sha" ]; then
             echo "Already on $tag."; echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ "$(gh api "repos/$STRATA_REPO/compare/$current...$sha" -q .status 2>/dev/null)" != "ahead" ]; then
+            echo "$tag is not ahead of the pinned $current: never moving the pin backwards."; echo "skip=true" >> "$GITHUB_OUTPUT"
           elif git ls-remote --exit-code origin "refs/heads/strata-bump/$tag" > /dev/null; then
             echo "A bump branch for $tag already exists."; echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
@@ -124,6 +127,25 @@ jobs:
             grep -q "set(${PREFIX}_STRATA_REF \"${SHA}\"" CMakeLists.txt
           fi
           for f in $REF_FILES; do echo "$SHA" > "$f"; done
+          # Other Strata pins in CMakeLists.txt (e.g. <PREFIX>_BLOBSAVE_REF, a Strata module
+          # fetched on its own) move with the engine, so the save tests prove old saves
+          # still load under the new Strata. A pin is moved only forward: when the release
+          # is ahead of it in Strata's history; otherwise it is left and reported.
+          : > "$RUNNER_TEMP/extra-pins.md"
+          if [ -n "$PREFIX" ]; then
+            for var in $(sed -n "s/.*set(\(${PREFIX}_[A-Z0-9_]*_REF\) \"[0-9a-f]\{40\}\".*/\1/p" CMakeLists.txt | sort -u); do
+              [ "$var" = "${PREFIX}_STRATA_REF" ] && continue
+              old=$(sed -n "s/.*set(${var} \"\([0-9a-f]\{40\}\)\".*/\1/p" CMakeLists.txt | head -1)
+              status=$(gh api "repos/$STRATA_REPO/compare/$old...$SHA" -q .status 2>/dev/null) || status="not in Strata"
+              if [ "$status" = "ahead" ]; then
+                sed -i "s/\(set(${var} \"\)[0-9a-f]*\"/\1${SHA}\"/" CMakeLists.txt
+                echo "- \`$var\` moved too: \`$old\` -> \`$SHA\`" >> "$RUNNER_TEMP/extra-pins.md"
+              elif [ "$status" != "identical" ]; then
+                echo "- \`$var\` left at \`$old\` ($TAG is $status of it in $STRATA_REPO)" >> "$RUNNER_TEMP/extra-pins.md"
+              fi
+            done
+            cat "$RUNNER_TEMP/extra-pins.md"
+          fi
           git status --short
           if git diff --quiet; then echo "nothing changed"; exit 1; fi
 
@@ -150,6 +172,9 @@ jobs:
           ([game-workflows strata-bump.yml](https://github.com/Preponderous-Software/game-workflows/blob/v1/.github/workflows/strata-bump.yml)).
           A failing build, pinned fingerprint, golden image or save fixture keeps it open for review.
           EOF
+          if [ -s "$RUNNER_TEMP/extra-pins.md" ]; then
+            { echo; echo "Other Strata pins:"; cat "$RUNNER_TEMP/extra-pins.md"; } >> "$RUNNER_TEMP/body.md"
+          fi
           sed -i 's/^          //' "$RUNNER_TEMP/body.md"
           url=$(gh pr create --base "$BASE" --head "$BRANCH" --title "Bump Strata to $TAG" --body-file "$RUNNER_TEMP/body.md")
           echo "Opened $url"
