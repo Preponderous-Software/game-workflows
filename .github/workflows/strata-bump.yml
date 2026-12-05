@@ -133,6 +133,8 @@ jobs:
           # is ahead of it in Strata's history; otherwise it is left and reported.
           : > "$RUNNER_TEMP/extra-pins.md"
           if [ -n "$PREFIX" ]; then
+            # Variable names hold no spaces, so splitting on words is what is wanted.
+            # shellcheck disable=SC2013
             for var in $(sed -n "s/.*set(\(${PREFIX}_[A-Z0-9_]*_REF\) \"[0-9a-f]\{40\}\".*/\1/p" CMakeLists.txt | sort -u); do
               [ "$var" = "${PREFIX}_STRATA_REF" ] && continue
               old=$(sed -n "s/.*set(${var} \"\([0-9a-f]\{40\}\)\".*/\1/p" CMakeLists.txt | head -1)
