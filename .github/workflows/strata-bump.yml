@@ -19,7 +19,8 @@
 # What it updates, when present:
 #   - set(<PREFIX>_STRATA_REF "<sha>" ...) in CMakeLists.txt (cmake-prefix input)
 #   - every file in ref-files (a bare commit SHA, e.g. strata.ref)
-#   - the vendored Strata web files, by running web-update <tag> (web/strata-kit/update.sh)
+#   - the vendored Strata web files and every pin the web kit knows, by running
+#     web-update <tag> first (web/strata-kit/update.sh)
 #
 # The PR's checks: a pull request opened with GITHUB_TOKEN does not trigger
 # pull_request workflows, so unless a BUMP_TOKEN secret (a fine-grained token with
@@ -113,12 +114,16 @@ jobs:
           TAG: ${{ steps.find.outputs.tag }}
           SHA: ${{ steps.find.outputs.sha }}
         run: |
+          if [ -n "$WEB_UPDATE" ] && [ -f "$WEB_UPDATE" ]; then
+            # The web kit's update.sh moves every Strata pin it knows (web/strata-kit/PIN,
+            # strata.ref, the CMakeLists.txt default, STRATA_VERSION) and re-vendors the files.
+            bash "$WEB_UPDATE" "$TAG"
+          fi
           if [ -n "$PREFIX" ]; then
             sed -i "s/\(set(${PREFIX}_STRATA_REF \"\)[0-9a-f]*\"/\1${SHA}\"/" CMakeLists.txt
             grep -q "set(${PREFIX}_STRATA_REF \"${SHA}\"" CMakeLists.txt
           fi
           for f in $REF_FILES; do echo "$SHA" > "$f"; done
-          if [ -n "$WEB_UPDATE" ] && [ -f "$WEB_UPDATE" ]; then bash "$WEB_UPDATE" "$TAG"; fi
           git status --short
           if git diff --quiet; then echo "nothing changed"; exit 1; fi
 
