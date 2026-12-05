@@ -120,7 +120,7 @@ jobs:
           for f in $REF_FILES; do echo "$SHA" > "$f"; done
           if [ -n "$WEB_UPDATE" ] && [ -f "$WEB_UPDATE" ]; then bash "$WEB_UPDATE" "$TAG"; fi
           git status --short
-          git diff --quiet && { echo "nothing changed"; exit 1; } || true
+          if git diff --quiet; then echo "nothing changed"; exit 1; fi
 
       - name: Open the pull request
         if: steps.find.outputs.skip != 'true'
