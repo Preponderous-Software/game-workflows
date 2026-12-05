@@ -73,7 +73,7 @@ jobs:
         run: ${{ inputs.extra-check }}
       - name: Build the simulation and tests (no engine)
         run: |
-          cmake -S . -B build -D${P}_WITH_STRATA=OFF -D${P}_WARNINGS_AS_ERRORS=ON
+          cmake -S . -B build "-D${P}_WITH_STRATA=OFF" "-D${P}_WARNINGS_AS_ERRORS=ON"
           cmake --build build -j4
       - name: Tests
         run: ctest --test-dir build --output-on-failure
@@ -112,7 +112,7 @@ jobs:
             libegl-dev libgl-dev libegl1 libegl-mesa0 libgl1-mesa-dri
       - name: Build the game on Strata
         run: |
-          cmake -S . -B build -D${P}_WARNINGS_AS_ERRORS=ON -D${P}_BUILD_TESTS=OFF
+          cmake -S . -B build "-D${P}_WARNINGS_AS_ERRORS=ON" "-D${P}_BUILD_TESTS=OFF"
           cmake --build build -j4 --target "$GAME"
       - name: Headless run
         run: ${{ inputs.headless }}
