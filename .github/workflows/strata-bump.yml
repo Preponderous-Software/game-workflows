@@ -97,6 +97,40 @@ jobs:
           token: ${{ secrets.BUMP_TOKEN || github.token }}
           fetch-depth: 0
 
+      # A bump PR auto-merged with GITHUB_TOKEN lands on the base branch as a push by
+      # github-actions[bot], and GitHub starts no workflow from that push: no main CI
+      # and no arcade deploy. So when the branch tip is a merged Strata bump that no
+      # workflow in ci-workflows has run on yet, they are started on it here, as the
+      # push would have: a deploying one with deploy=true only where ARCADE_ENABLED
+      # is 'true' (the callers' push condition). Once they have run on that commit,
+      # or anyone pushes after it, this does nothing.
+      - name: Start the base branch's workflows after an auto-merged bump
+        if: env.HAS_BUMP_TOKEN != 'true' && inputs.ci-workflows != ''
+        env:
+          BASE: ${{ github.event.repository.default_branch }}
+          REPO: ${{ github.repository }}
+          ARCADE_ENABLED: ${{ vars.ARCADE_ENABLED }}
+        run: |
+          head=$(gh api "repos/$REPO/commits/$BASE" -q .sha)
+          subject=$(gh api "repos/$REPO/commits/$head" -q .commit.message | head -1)
+          case "$subject" in
+            "Bump Strata to "*) ;;
+            *) echo "$BASE tip is not a Strata bump: nothing to catch up."; exit 0 ;;
+          esac
+          ran=$(gh api "repos/$REPO/actions/runs?head_sha=$head&per_page=100" \
+            | jq --arg wfs " $CI_WORKFLOWS " '[.workflow_runs[] | select(.event == "push" or ((.path | split("/") | last) as $wf | $wfs | contains(" " + $wf + " ")))] | length')
+          if [ "$ran" -gt 0 ]; then echo "$BASE tip ($head) already has its runs."; exit 0; fi
+          git fetch -q origin "$head"
+          for wf in $CI_WORKFLOWS; do
+            if git show "$head:.github/workflows/$wf" | grep -q 'ARCADE_TOKEN'; then
+              deploy=false; [ "$ARCADE_ENABLED" = "true" ] && deploy=true
+              gh workflow run "$wf" --ref "$BASE" -f deploy="$deploy" && echo "started $wf on $BASE (deploy=$deploy)" \
+                || echo "::warning::not starting $wf: it has no workflow_dispatch input 'deploy'"
+            else
+              gh workflow run "$wf" --ref "$BASE" && echo "started $wf on $BASE"
+            fi
+          done
+
       - name: Find the latest Strata release and the current pin
         id: find
         run: |
