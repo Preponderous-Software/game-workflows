@@ -13,7 +13,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  pull_request: # TEMP-TEST
 
 permissions:
   contents: read
@@ -72,13 +71,3 @@ jobs:
             echo "v1 not moved (GitHub refused GITHUB_TOKEN); canary passed for $SHA." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # TEMP-TEST: can GITHUB_TOKEN move a ref across commits that change workflow files?
-  reftest:
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TO: ${{ github.event.pull_request.base.sha }}
-    steps:
-      - run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/heddle-wf-reftest" -f sha="$TO" -F force=true
