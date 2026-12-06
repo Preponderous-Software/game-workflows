@@ -8,7 +8,9 @@ the PR's own status rollup is empty), and the conclusion of the game's latest St
 The result is one Markdown table, written to stdout and appended to $GITHUB_STEP_SUMMARY.
 
 The pure part (selecting PRs, summing checks, rendering) takes plain dicts; `gh api` is the only
-I/O. Exit status 1 when a listed PR has a failing check or a game's latest bump run failed (with
+I/O. A PR is stuck when it has been open for more than six hours with nothing failing or pending
+and no auto-merge set (it waits on a person). Exit status 1 when a listed PR has a failing check or
+is stuck, or a game's latest bump run failed (with
 --fail-on-red), so a scheduled run shows red and GitHub's failed-run e-mail goes out.
 """
 from __future__ import annotations
@@ -24,12 +26,21 @@ from typing import Callable, Iterable, List, Optional
 BRANCH_PREFIX = "strata-bump/"
 FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
 QUIET = {"success", "skipped", "neutral"}
+STUCK_HOURS = 6
 
 
 def parse_time(value: Optional[str]) -> Optional[datetime]:
     if not value:
         return None
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def is_stuck(pr: dict, checks: dict, now: datetime, hours: int = STUCK_HOURS) -> bool:
+    """Open for more than `hours`, nothing failing or pending, and no auto-merge set: it waits on a person."""
+    created = parse_time(pr.get("created_at"))
+    return (pr.get("state") == "open" and not pr.get("merged_at") and created is not None
+            and now - created > timedelta(hours=hours) and not checks["fail"] and not checks["pending"]
+            and not pr.get("auto_merge"))
 
 
 def pr_state(pr: dict) -> str:
@@ -120,8 +131,9 @@ def render(rows: List[dict], days: int) -> str:
         summary = row["checks"]
         first = f"`{summary['first_fail']}`" if summary["first_fail"] else ""
         title = pr.get("title", "").replace("|", "\\|")
+        state = pr_state(pr) + (f" (**stuck**: no auto-merge after {STUCK_HOURS} h)" if row.get("stuck") else "")
         out.append(f"| {row['game']} | {run_cell(row.get('run'))} | [#{pr['number']} {title}]({pr['html_url']}) "
-                   f"| {pr_state(pr)} | {checks_cell(summary)} | {first} |")
+                   f"| {state} | {checks_cell(summary)} | {first} |")
     return "\n".join(out) + "\n"
 
 
@@ -129,7 +141,7 @@ def is_red(rows: List[dict]) -> bool:
     for row in rows:
         if (row.get("run") or {}).get("conclusion") in FAILED:
             return True
-        if row.get("pr") is not None and row["checks"]["fail"]:
+        if row.get("pr") is not None and (row["checks"]["fail"] or row.get("stuck")):
             return True
     return False
 
@@ -149,8 +161,9 @@ def build_rows(owner: str, games: List[str], now: datetime, days: int,
             sha = pr["head"]["sha"]
             check_runs = api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100").get("check_runs", [])
             statuses = api(f"repos/{repo}/commits/{sha}/status").get("statuses", [])
-            rows.append({"game": game, "run": last_run, "pr": pr,
-                         "checks": summarize_checks(check_runs, statuses)})
+            checks = summarize_checks(check_runs, statuses)
+            rows.append({"game": game, "run": last_run, "pr": pr, "checks": checks,
+                         "stuck": is_stuck(pr, checks, now)})
     return rows
 
 
@@ -176,6 +189,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if row.get("pr") is not None and row["checks"]["fail"]:
             print(f"::warning::{row['game']} #{row['pr']['number']}: "
                   f"{row['checks']['fail']} failing check(s), first: {row['checks']['first_fail']}")
+        if row.get("stuck"):
+            print(f"::warning::{row['game']} #{row['pr']['number']}: open with green checks and no auto-merge")
         if (row.get("run") or {}).get("conclusion") in FAILED:
             print(f"::warning::{row['game']}: the latest Strata bump run ended {row['run']['conclusion']}")
     return 1 if args.fail_on_red and is_red(rows) else 0

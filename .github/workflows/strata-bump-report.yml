@@ -4,7 +4,8 @@
 # The callers' bump cron is "23 9 * * 1" (Mondays 09:23 UTC); this runs two hours later, when the
 # dispatched ci.yml and browser.yml runs on the bump branches have finished.
 # All the games are public, so the read-only GITHUB_TOKEN reads them; no secret is needed.
-# Nothing is posted anywhere: a failing check or bump run turns this run red, and GitHub's
+# Nothing is posted anywhere (no webhook secret exists for it yet): a failing check, a failed bump
+# run, or a stuck PR (open over 6 h, green, no auto-merge) turns this run red, and GitHub's
 # failed-run e-mail is the alert. Add a game here when it gains a strata-bump.yml caller.
 name: Strata bump report
 

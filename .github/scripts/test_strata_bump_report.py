@@ -2,7 +2,7 @@
 import unittest
 from datetime import datetime, timezone
 
-from strata_bump_report import is_red, render, select_prs, summarize_checks
+from strata_bump_report import is_red, is_stuck, render, select_prs, summarize_checks
 
 NOW = datetime(2026, 12, 7, 11, 30, tzinfo=timezone.utc)
 
@@ -43,6 +43,21 @@ class SummarizeChecks(unittest.TestCase):
             {"id": 9, "name": "ci / Game", "status": "completed", "conclusion": "success", "completed_at": "y"},
         ]
         self.assertEqual(summarize_checks(runs, [])["fail"], 0)
+
+
+class Stuck(unittest.TestCase):
+    green = {"pass": 3, "fail": 0, "pending": 0, "first_fail": ""}
+
+    def test_open_green_without_auto_merge_after_six_hours(self):
+        self.assertTrue(is_stuck(pr(1, "strata-bump/v1", created_at="2026-12-07T05:00:00Z"), self.green, NOW))
+
+    def test_not_stuck_when_young_auto_merging_or_pending(self):
+        young = pr(1, "strata-bump/v1", created_at="2026-12-07T09:24:00Z")
+        auto = dict(pr(2, "strata-bump/v1", created_at="2026-12-07T01:00:00Z"), auto_merge={"merge_method": "squash"})
+        old = pr(3, "strata-bump/v1", created_at="2026-12-07T01:00:00Z")
+        self.assertFalse(is_stuck(young, self.green, NOW))
+        self.assertFalse(is_stuck(auto, self.green, NOW))
+        self.assertFalse(is_stuck(old, dict(self.green, pending=1), NOW))
 
 
 class RenderAndRed(unittest.TestCase):
