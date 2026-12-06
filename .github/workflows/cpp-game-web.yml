@@ -19,9 +19,13 @@ on:
   workflow_call:
     inputs:
       game:
-        description: Lower-case game name; build-web/<game>.{html,js,wasm}, project(<game> VERSION ...) and the default slug.
+        description: Lower-case game name; build-web/<game>.{html,js,wasm}, the default project name and the default slug.
         type: string
         required: true
+      project-name:
+        description: The CMake project name read for the deploy version, project(<name> VERSION ...) (default the game input), e.g. ghost_lights for ghost-lights.
+        type: string
+        default: ""
       cmake-prefix:
         description: The game's CMake option prefix; the Strata pin is read from <PREFIX>_STRATA_REF in CMakeLists.txt.
         type: string
@@ -174,8 +178,11 @@ jobs:
           if-no-files-found: ignore
 
       - name: Write the deploy version
+        env:
+          PROJECT: ${{ inputs.project-name || inputs.game }}
         run: |
-          version=$(sed -n "s/^project($GAME VERSION \([0-9.]*\).*/\1/p" CMakeLists.txt)
+          version=$(sed -n "s/^project($PROJECT VERSION \([0-9.]*\).*/\1/p" CMakeLists.txt)
+          test -n "$version"
           echo "${version}+g${GITHUB_SHA::7}" > "$RUNNER_TEMP/arcade-version.txt"
           cat "$RUNNER_TEMP/arcade-version.txt"
 
