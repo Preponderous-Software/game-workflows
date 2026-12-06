@@ -4,9 +4,10 @@
 # The callers' bump cron is "23 9 * * 1" (Mondays 09:23 UTC); this runs two hours later, when the
 # dispatched ci.yml and browser.yml runs on the bump branches have finished.
 # All the games are public, so the read-only GITHUB_TOKEN reads them; no secret is needed.
-# Nothing is posted anywhere (no webhook secret exists for it yet): a failing check, a failed bump
-# run, or a stuck PR (open over 6 h, green, no auto-merge) turns this run red, and GitHub's
-# failed-run e-mail is the alert. Add a game here when it gains a strata-bump.yml caller.
+# A failing check, a failed bump run, or a stuck PR (open over 6 h, green, no auto-merge) turns
+# this run red, and GitHub's failed-run e-mail is the alert. When the repository secret
+# DISCORD_WEBHOOK_URL exists, a red run also posts one short message with a link to this run;
+# without it that step does nothing. Add a game here when it gains a strata-bump.yml caller.
 name: Strata bump report
 
 on:
@@ -30,6 +31,10 @@ jobs:
     name: Strata bump PRs and their checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      # Job level, so the Discord step's `if` can see whether it is set (a step's own env is not
+      # visible to its `if`).
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
     steps:
       - uses: actions/checkout@v4
       - name: Report
@@ -40,3 +45,11 @@ jobs:
             kindling atman familiar sisyphus orrery steading
             cauldron ghost-lights belfry-bats pumpkin haunted-hayride
         run: python3 .github/scripts/strata_bump_report.py --games "$GAMES" --days "$DAYS" --fail-on-red
+      - name: Tell Discord about a red report
+        if: failure() && env.DISCORD_WEBHOOK_URL != ''
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          body=$(python3 -c 'import json,os; print(json.dumps({"content": "Strata bump report: a bump PR failed a check, a bump run failed, or a green PR is stuck. " + os.environ["RUN_URL"]}))')
+          curl -fsS -H 'Content-Type: application/json' -d "$body" "$DISCORD_WEBHOOK_URL" >/dev/null \
+            || echo "::warning::the Discord post failed"
