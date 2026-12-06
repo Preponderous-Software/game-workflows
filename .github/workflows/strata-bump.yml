@@ -182,7 +182,15 @@ jobs:
           if [ -n "$WEB_UPDATE" ] && [ -f "$WEB_UPDATE" ]; then
             # The web kit's update.sh moves every Strata pin it knows (web/strata-kit/PIN,
             # strata.ref, the CMakeLists.txt default, STRATA_VERSION) and re-vendors the files.
-            bash "$WEB_UPDATE" "$TAG"
+            # Since Strata's web/kit/update.sh (strata#139) it also re-pins SOURCES lines that
+            # name a Strata commit when the file is unchanged at the new pin, and prints one
+            # REPINNED or KEPT-PIN line for each; the pull request lists them.
+            bash "$WEB_UPDATE" "$TAG" | tee "$RUNNER_TEMP/web-update.log"
+            # The backticks are Markdown for the PR body, not command substitution.
+            # shellcheck disable=SC2016
+            grep -E '^(REPINNED|KEPT-PIN) ' "$RUNNER_TEMP/web-update.log" \
+              | sed -E 's/^REPINNED ([^ ]+) ([^ ]+) ([^ ]+)$/- `\1` re-pinned: `\2` -> `\3`/; s/^KEPT-PIN ([^ ]+) ([^ ]+) ([^ ]+)$/- `\1` left at `\2` (\3)/' \
+              > "$RUNNER_TEMP/web-pins.md" || true
           fi
           if [ -n "$PREFIX" ]; then
             sed -i "s/\(set(${PREFIX}_STRATA_REF \"\)[0-9a-f]*\"/\1${SHA}\"/" CMakeLists.txt
@@ -244,6 +252,9 @@ jobs:
           EOF
           if [ -s "$RUNNER_TEMP/extra-pins.md" ]; then
             { echo; echo "Other Strata pins:"; cat "$RUNNER_TEMP/extra-pins.md"; } >> "$RUNNER_TEMP/body.md"
+          fi
+          if [ -s "$RUNNER_TEMP/web-pins.md" ]; then
+            { echo; echo "Vendored web files pinned to a Strata commit (web/strata-kit/SOURCES):"; cat "$RUNNER_TEMP/web-pins.md"; } >> "$RUNNER_TEMP/body.md"
           fi
           sed -i 's/^          //' "$RUNNER_TEMP/body.md"
           url=$(gh pr create --base "$BASE" --head "$BRANCH" --title "Bump Strata to $TAG" --body-file "$RUNNER_TEMP/body.md")
