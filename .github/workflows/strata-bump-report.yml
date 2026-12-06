@@ -12,7 +12,6 @@ name: Strata bump report
 on:
   schedule:
     - cron: "23 11 * * 1"
-  pull_request: # TEMP-TEST
   workflow_dispatch:
     inputs:
       days:
