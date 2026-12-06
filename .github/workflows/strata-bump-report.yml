@@ -44,6 +44,7 @@ jobs:
           GAMES: >-
             kindling atman familiar sisyphus orrery steading
             cauldron ghost-lights belfry-bats pumpkin haunted-hayride asn1-viz
+            replay-player
         run: python3 .github/scripts/strata_bump_report.py --games "$GAMES" --days "$DAYS" --fail-on-red
       - name: Tell Discord about a red report
         if: failure() && env.DISCORD_WEBHOOK_URL != ''
