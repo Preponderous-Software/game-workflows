@@ -1,0 +1,42 @@
+# The Monday Strata bump report: for each game that calls strata-bump.yml, its strata-bump/* pull
+# requests (open, or merged or closed in the last 3 days), their head commit's checks and the
+# first failing one, and the game's latest bump run, as one table in the job summary.
+# The callers' bump cron is "23 9 * * 1" (Mondays 09:23 UTC); this runs two hours later, when the
+# dispatched ci.yml and browser.yml runs on the bump branches have finished.
+# All the games are public, so the read-only GITHUB_TOKEN reads them; no secret is needed.
+# Nothing is posted anywhere (no webhook secret exists for it yet): a failing check, a failed bump
+# run, or a stuck PR (open over 6 h, green, no auto-merge) turns this run red, and GitHub's
+# failed-run e-mail is the alert. Add a game here when it gains a strata-bump.yml caller.
+name: Strata bump report
+
+on:
+  schedule:
+    - cron: "23 11 * * 1"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: Merged or closed PRs from this many days back are listed too
+        type: number
+        default: 3
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  actions: read
+
+jobs:
+  report:
+    name: Strata bump PRs and their checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DAYS: ${{ inputs.days || 3 }}
+          GAMES: >-
+            kindling atman familiar sisyphus orrery steading
+            cauldron ghost-lights belfry-bats pumpkin haunted-hayride
+        run: python3 .github/scripts/strata_bump_report.py --games "$GAMES" --days "$DAYS" --fail-on-red
