@@ -69,14 +69,21 @@ on:
       strata-repo:
         type: string
         default: Preponderous-Software/strata
+      repository:
+        description: The game repository to bump (default the caller). Only a dry run may name another one.
+        type: string
+        default: ""
+      dry-run:
+        description: Find the release and move the pins in the checkout, but push nothing, open no PR and start no workflow.
+        type: boolean
+        default: false
     secrets:
       BUMP_TOKEN:
         required: false
 
-permissions:
-  contents: write
-  pull-requests: write
-  actions: write
+# No workflow-level permissions: a called workflow may not ask for more than its caller grants, and
+# the callers grant contents, pull-requests and actions write (see above). A dry run (the v1
+# canary in this repository) is then called with read-only permissions.
 
 jobs:
   bump:
@@ -92,8 +99,17 @@ jobs:
       CI_WORKFLOWS: ${{ inputs.ci-workflows }}
       HAS_BUMP_TOKEN: ${{ secrets.BUMP_TOKEN != '' }}
     steps:
+      - name: A run against another repository must be a dry run
+        if: inputs.repository != '' && inputs.repository != github.repository && !inputs.dry-run
+        env:
+          TARGET: ${{ inputs.repository }}
+        run: |
+          echo "::error::repository is $TARGET, not $GITHUB_REPOSITORY: only a dry run may bump another repository"
+          exit 1
+
       - uses: actions/checkout@v4
         with:
+          repository: ${{ inputs.repository || github.repository }}
           token: ${{ secrets.BUMP_TOKEN || github.token }}
           fetch-depth: 0
 
@@ -105,7 +121,7 @@ jobs:
       # is 'true' (the callers' push condition). Once they have run on that commit,
       # or anyone pushes after it, this does nothing.
       - name: Start the base branch's workflows after an auto-merged bump
-        if: env.HAS_BUMP_TOKEN != 'true' && inputs.ci-workflows != ''
+        if: env.HAS_BUMP_TOKEN != 'true' && inputs.ci-workflows != '' && !inputs.dry-run
         env:
           BASE: ${{ github.event.repository.default_branch }}
           REPO: ${{ github.repository }}
@@ -197,8 +213,14 @@ jobs:
           git status --short
           if git diff --quiet; then echo "nothing changed"; exit 1; fi
 
+      - name: Show the change a dry run would propose
+        if: steps.find.outputs.skip != 'true' && inputs.dry-run
+        run: |
+          git diff --stat
+          echo "Dry run: nothing pushed, no pull request opened."
+
       - name: Open the pull request
-        if: steps.find.outputs.skip != 'true'
+        if: steps.find.outputs.skip != 'true' && !inputs.dry-run
         env:
           TAG: ${{ steps.find.outputs.tag }}
           SHA: ${{ steps.find.outputs.sha }}

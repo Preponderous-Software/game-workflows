@@ -1,0 +1,84 @@
+# Moves the v1 tag to main after a canary: on every push to main, the shared web build and a
+# dry-run Strata bump run from this commit (local `uses: ./...`) against kindling's main, and only
+# when both pass is v1 moved forward to this commit. A failed canary leaves v1 where it was (the
+# games keep the last good workflows) and turns this run red.
+#
+# v1 is moved only forward (this commit must be ahead of it) and only while this commit is still
+# main's tip; a later push runs its own canary. GITHUB_TOKEN moves the tag (contents: write on this
+# repository); if GitHub refuses it, a notice gives the command to move it by hand.
+# The canary covers cpp-game-web.yml and strata-bump.yml; the other workflows ride on v1 unchecked.
+name: v1 canary
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request: # TEMP-TEST
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v1-canary
+  cancel-in-progress: true
+
+jobs:
+  web:
+    uses: ./.github/workflows/cpp-game-web.yml
+    with:
+      repository: Preponderous-Software/kindling
+      game: kindling
+      cmake-prefix: KINDLING
+      cmake-args: -DKINDLING_WITH_STRATA=OFF -DKINDLING_WEB=ON -DKINDLING_WARNINGS_AS_ERRORS=ON
+      deploy: false
+
+  bump:
+    uses: ./.github/workflows/strata-bump.yml
+    with:
+      repository: Preponderous-Software/kindling
+      cmake-prefix: KINDLING
+      dry-run: true
+
+  move-v1:
+    name: Move v1 to this commit
+    needs: [web, bump]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Move v1 forward
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" -q .sha)
+          if [ "$tip" != "$SHA" ]; then
+            echo "::notice::main is now at $tip, not $SHA: its own canary moves v1."
+            exit 0
+          fi
+          v1=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1" -q .object.sha)
+          if [ "$v1" = "$SHA" ]; then echo "v1 is already at $SHA."; exit 0; fi
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$v1...$SHA" -q .status)
+          if [ "$status" != "ahead" ]; then
+            echo "::error::$SHA is $status of v1 ($v1), not ahead: v1 is left for a person to move."
+            exit 1
+          fi
+          if out=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/v1" -f sha="$SHA" -F force=false 2>&1); then
+            echo "v1 moved: $v1 -> $SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::notice::the canary passed but GitHub refused to move v1 with GITHUB_TOKEN ($out). Move it by hand: gh api -X PATCH repos/$GITHUB_REPOSITORY/git/refs/tags/v1 -f sha=$SHA -F force=true"
+            echo "v1 not moved (GitHub refused GITHUB_TOKEN); canary passed for $SHA." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # TEMP-TEST: can GITHUB_TOKEN move a ref across commits that change workflow files?
+  reftest:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TO: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/heddle-wf-reftest" -f sha="$TO" -F force=true
