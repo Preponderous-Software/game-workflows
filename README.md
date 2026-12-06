@@ -14,6 +14,7 @@ and passes `ARCADE_TOKEN` explicitly. Pin callers to `@v1`.
 | `cpp-game-ci.yml` | C++ Strata games (atman, familiar, kindling, sisyphus) | Rules and tests (Linux / Windows), Game (Linux headless), Game (Windows, MSVC) |
 | `strata-bump.yml` | Strata games (weekly schedule in each caller) | Bump Strata to its latest release (opens a PR) |
 | `cpp-game-web.yml` | C++ Strata games' browser builds | Web build and smoke test (headless Chromium) + arcade deploy |
+| `strata-bump-report.yml` | this repo only (Mondays 11:23 UTC, two hours after the bumps) | Strata bump PRs and their checks (job summary) |
 
 Every workflow takes an `extra-check` script input (for example `tools/check-strata-web.sh`), run
 early in the main job, so a repo can add a check without forking the workflow.
@@ -29,6 +30,8 @@ check runs land on the PR's head commit with the same `<caller job> / <job>` nam
 mentions `ARCADE_TOKEN` is started with `-f deploy=false`, so it needs a boolean
 `workflow_dispatch` input `deploy` that its deploy condition honours (see below); without one,
 GitHub refuses the dispatch and it is not started. The caller's bump job needs `actions: write`.
+`strata-bump-report.yml` lists every game's bump PRs with their head commit's checks and the first
+failing one in its job summary; add a game to its `GAMES` list when it gains a caller.
 A `BUMP_TOKEN` secret is an optional override: with it, PR workflows run normally and nothing is
 dispatched. Auto-merge is set only where the base branch requires status checks.
 
