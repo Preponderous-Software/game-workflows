@@ -186,6 +186,8 @@ jobs:
             # name a Strata commit when the file is unchanged at the new pin, and prints one
             # REPINNED or KEPT-PIN line for each; the pull request lists them.
             bash "$WEB_UPDATE" "$TAG" | tee "$RUNNER_TEMP/web-update.log"
+            # The backticks are Markdown for the PR body, not command substitution.
+            # shellcheck disable=SC2016
             grep -E '^(REPINNED|KEPT-PIN) ' "$RUNNER_TEMP/web-update.log" \
               | sed -E 's/^REPINNED ([^ ]+) ([^ ]+) ([^ ]+)$/- `\1` re-pinned: `\2` -> `\3`/; s/^KEPT-PIN ([^ ]+) ([^ ]+) ([^ ]+)$/- `\1` left at `\2` (\3)/' \
               > "$RUNNER_TEMP/web-pins.md" || true
