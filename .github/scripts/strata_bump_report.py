@@ -151,9 +151,10 @@ def build_rows(owner: str, games: List[str], now: datetime, days: int,
     rows = []
     for game in games:
         repo = f"{owner}/{game}"
-        runs = api(f"repos/{repo}/actions/workflows/strata-bump.yml/runs?per_page=1").get("workflow_runs", [])
+        # None (404) until the game's strata-bump.yml caller is on its default branch.
+        runs = (api(f"repos/{repo}/actions/workflows/strata-bump.yml/runs?per_page=1") or {}).get("workflow_runs", [])
         last_run = runs[0] if runs else None
-        pulls = api(f"repos/{repo}/pulls?state=all&sort=created&direction=desc&per_page=30")
+        pulls = api(f"repos/{repo}/pulls?state=all&sort=created&direction=desc&per_page=30") or []
         prs = select_prs(pulls, now, days)
         if not prs:
             rows.append({"game": game, "run": last_run, "pr": None})
@@ -168,7 +169,13 @@ def build_rows(owner: str, games: List[str], now: datetime, days: int,
 
 
 def gh_api(path: str) -> object:
-    return json.loads(subprocess.run(["gh", "api", path], check=True, capture_output=True, text=True).stdout)
+    """GET a GitHub API path; None when it is not found (404)."""
+    done = subprocess.run(["gh", "api", path], capture_output=True, text=True)
+    if done.returncode != 0:
+        if "HTTP 404" in done.stderr:
+            return None
+        raise RuntimeError(f"gh api {path}: {done.stderr.strip()}")
+    return json.loads(done.stdout)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
