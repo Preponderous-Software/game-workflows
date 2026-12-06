@@ -64,6 +64,10 @@ on:
       deploy:
         type: boolean
         default: false
+      repository:
+        description: The game repository to build (default the caller), e.g. for the v1 canary in this repository. Its default branch is built.
+        type: string
+        default: ""
     secrets:
       ARCADE_TOKEN:
         required: false
@@ -79,6 +83,8 @@ jobs:
       EMSDK_VERSION: ${{ inputs.emsdk-version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository || github.repository }}
 
       - name: Check out the pinned Strata
         env:

@@ -100,6 +100,10 @@ Check names in callers become `<caller job> / <job>` (for example `ci / Deploy t
 ## Versioning
 
 `v1` moves forward with backwards-compatible changes; a breaking input change gets `v2`.
+After each push to main, `v1-canary.yml` builds kindling for the browser and dry-runs its Strata
+bump with the new workflows (`repository: Preponderous-Software/kindling`, `dry-run: true`), and
+moves `v1` to that commit only when both pass, only forward, and only while it is still main's tip.
+A failed canary leaves `v1` where it was.
 
 ## License
 
